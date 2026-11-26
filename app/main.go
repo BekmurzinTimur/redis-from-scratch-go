@@ -46,6 +46,8 @@ func handleConnection(conn net.Conn) {
 		}
 		fmt.Println(cmd, args, len(args))
 		switch strings.ToUpper(cmd) {
+		case "BLPOP":
+			err = handleBLPOP(conn, args)
 		case "LPOP":
 			err = handleLPOP(conn, args)
 		case "LRANGE":
@@ -71,6 +73,63 @@ func handleConnection(conn net.Conn) {
 			return
 		}
 	}
+}
+
+func handleBLPOP(conn net.Conn, args []string) error {
+	var seconds float64 = 0
+	var err error
+	if len(args) < 1 {
+		if _, err := conn.Write([]byte("-ERR wrong number of arguments\r\n")); err != nil {
+			return err
+		}
+		return nil
+	}
+	listKey := args[0]
+	if len(args) == 2 {
+		seconds, err = strconv.ParseFloat(args[1], 64)
+	}
+	if err != nil {
+		if _, err := conn.Write([]byte("-ERR cant parse pop argument\r\n")); err != nil {
+			return err
+		}
+		return nil
+	}
+	if seconds < 0 {
+		if _, err := conn.Write([]byte("-ERR value is out of range, must be positive\r\n")); err != nil {
+			return err
+		}
+		return nil
+	}
+	var response string
+	timeout := time.Duration(seconds * float64(time.Second))
+	value, ch := store.WaitPopList(listKey)
+
+	if ch != nil {
+		if seconds == 0 {
+			value = <-ch
+		} else {
+			select {
+			case value = <-ch:
+			case <-time.After(timeout):
+				hasRemoved := store.RemoveWaiter(listKey, ch)
+				if hasRemoved {
+					response = "*-1\r\n"
+					if _, err := conn.Write([]byte(response)); err != nil {
+						return err
+					}
+					return nil
+				} else {
+					value = <-ch
+				}
+			}
+		}
+
+	}
+	response = fmt.Sprintf("*2\r\n$%d\r\n%s\r\n$%d\r\n%s\r\n", len(listKey), listKey, len(value), value)
+	if _, err := conn.Write([]byte(response)); err != nil {
+		return err
+	}
+	return nil
 }
 
 func handleLPOP(conn net.Conn, args []string) error {

@@ -10,11 +10,12 @@ type Store struct {
 	mu      sync.RWMutex
 	strings map[string]string
 	lists   map[string][]string
+	waiters map[string][]chan string
 	expiry  map[string]time.Time
 }
 
 func NewStore() *Store {
-	return &Store{strings: map[string]string{}, lists: map[string][]string{}, expiry: map[string]time.Time{}}
+	return &Store{strings: map[string]string{}, lists: map[string][]string{}, waiters: map[string][]chan string{}, expiry: map[string]time.Time{}}
 }
 
 var store = NewStore()
@@ -43,6 +44,12 @@ func (s *Store) AppendList(key string, items []string) int {
 	defer s.mu.Unlock()
 	s.lists[key] = append(s.lists[key], items...)
 	length := len(s.lists[key])
+	for len(s.waiters[key]) > 0 && len(s.lists[key]) > 0 {
+		list := s.lists[key]
+		s.waiters[key][0] <- list[0]
+		s.waiters[key] = s.waiters[key][1:]
+		s.lists[key] = s.lists[key][1:]
+	}
 	return length
 }
 
@@ -52,7 +59,40 @@ func (s *Store) PrependList(key string, items []string) int {
 	slices.Reverse(items)
 	s.lists[key] = append(items, s.lists[key]...)
 	length := len(s.lists[key])
+	for len(s.waiters[key]) > 0 && len(s.lists[key]) > 0 {
+		list := s.lists[key]
+		s.waiters[key][0] <- list[0]
+		s.waiters[key] = s.waiters[key][1:]
+		s.lists[key] = s.lists[key][1:]
+	}
 	return length
+}
+
+func (s *Store) RemoveWaiter(key string, ch chan string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, waiter := range s.waiters[key] {
+		if waiter == ch {
+			s.waiters[key] = slices.Delete(s.waiters[key], i, i+1)
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) WaitPopList(key string) (string, chan string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := s.lists[key]
+	length := len(list)
+	if length == 0 {
+		channel := make(chan string, 1)
+		s.waiters[key] = append(s.waiters[key], channel)
+		return "", channel
+	}
+	values := list[0]
+	s.lists[key] = list[1:]
+	return values, nil
 }
 
 func (s *Store) PopList(key string, a int) ([]string, bool) {
