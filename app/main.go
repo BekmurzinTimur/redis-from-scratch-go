@@ -63,6 +63,8 @@ func handleConnection(conn net.Conn) {
 			err = handleEcho(conn, args)
 		case "PING":
 			err = handlePing(conn, args)
+		case "CONFIG":
+			err = handleConfig(conn, args)
 		default:
 			err = handleUnknown(conn, args)
 		}
@@ -70,6 +72,61 @@ func handleConnection(conn net.Conn) {
 			return
 		}
 	}
+}
+
+func handleConfig(conn net.Conn, args []string) error {
+	if len(args) < 2 {
+		if _, err := conn.Write([]byte("-ERR wrong number of arguments\r\n")); err != nil {
+			return err
+		}
+		return nil
+	}
+	var err error
+	configCmd := args[0]
+	switch strings.ToUpper(configCmd) {
+	case "GET":
+		err = handleConfigGet(conn, args[1:])
+	case "SET":
+		err = handleConfigSet(conn, args[1:])
+	default:
+		err = handleUnknown(conn, args)
+	}
+
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func handleConfigGet(conn net.Conn, args []string) error {
+	key := args[0]
+	value, ok := rdpStore.Get(key)
+	if !ok {
+		if _, err := conn.Write([]byte("*0\r\n")); err != nil {
+			return err
+		}
+		return nil
+	}
+	response := fmt.Sprintf("*2\r\n$%d\r\n%s\r\n$%d\r\n%s\r\n", len(key), key, len(value), value)
+	if _, err := conn.Write([]byte(response)); err != nil {
+		return err
+	}
+	return nil
+}
+
+func handleConfigSet(conn net.Conn, args []string) error {
+	if len(args) < 2 {
+		if _, err := conn.Write([]byte("-ERR wrong number of arguments\r\n")); err != nil {
+			return err
+		}
+		return nil
+	}
+	key, value := args[0], args[1]
+	rdpStore.Set(key, value)
+	if _, err := conn.Write([]byte("+OK\r\n")); err != nil {
+		return err
+	}
+	return nil
 }
 
 func handleBLPOP(conn net.Conn, args []string) error {
