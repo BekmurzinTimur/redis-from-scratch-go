@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -30,18 +31,14 @@ func main() {
 
 func handleConnection(conn net.Conn) {
 	defer conn.Close()
-	buf := make([]byte, 1024)
+	reader := bufio.NewReader(conn)
 	for {
-		n, err := conn.Read(buf)
+		cmd, args, err := parseRESPCommand(reader)
 		if errors.Is(err, io.EOF) {
 			return
 		}
 		if err != nil {
-			fmt.Println("Error while reading the response", err)
-			break
-		}
-		cmd, args, err := parseRESPCommand(string(buf[:n]))
-		if err != nil {
+			fmt.Println("Error reading command:", err)
 			return
 		}
 		fmt.Println(cmd, args, len(args))
@@ -374,24 +371,45 @@ func handleUnknown(conn net.Conn, args []string) error {
 	return nil
 }
 
-func parseRESPCommand(cmd string) (string, []string, error) {
-	cmdParts := strings.SplitN(cmd, "\r\n", 2)
-	if len(cmdParts) < 2 {
-		return "", nil, errors.New("invalid RESP command")
+func parseRESPCommand(reader *bufio.Reader) (string, []string, error) {
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return "", nil, err
 	}
-	_, rest := cmdParts[0], cmdParts[1]
+	line = strings.TrimSuffix(line, "\r\n")
+	if len(line) == 0 || line[0] != '*' {
+		return "", nil, errors.New("expected '*'")
+	}
+	count, err := strconv.Atoi(line[1:])
+	if err != nil {
+		return "", nil, err
+	}
 
-	words := strings.Split(rest, "\r\n")
-	var parsedCommand []string
-	for i, w := range words {
-		if i%2 == 1 {
-			parsedCommand = append(parsedCommand, w)
+	parts := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return "", nil, err
 		}
+		line = strings.TrimSuffix(line, "\r\n")
+		if len(line) == 0 || line[0] != '$' {
+			return "", nil, errors.New("expected '$'")
+		}
+		size, err := strconv.Atoi(line[1:])
+		if err != nil || size < 0 {
+			return "", nil, errors.New("bad length")
+		}
+
+		// read exactly that many bytes, plus the "\r\n" after them
+		data := make([]byte, size+2)
+		if _, err := io.ReadFull(reader, data); err != nil {
+			return "", nil, err
+		}
+		parts = append(parts, string(data[:size]))
 	}
-	if len(parsedCommand) == 0 {
-		return "", nil, errors.New("invalid RESP command")
-	} else if len(parsedCommand) == 1 {
-		return parsedCommand[0], nil, nil
+
+	if len(parts) == 0 {
+		return "", nil, errors.New("empty command")
 	}
-	return parsedCommand[0], parsedCommand[1:], nil
+	return parts[0], parts[1:], nil
 }
